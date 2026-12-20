@@ -1,0 +1,15 @@
+# MovieLens data (downloaded by the script)
+ml-10M100K/
+ml-10M100K.zip
+
+# R files
+.Rhistory
+.RData
+.Rproj.user/
+*_cache/
+*_files/
+*.html
+report_code.R
+
+# Results cache (rebuilt by movielens.R)
+results/
