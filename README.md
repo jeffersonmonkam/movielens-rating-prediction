@@ -8,7 +8,7 @@
 ![Model](https://img.shields.io/badge/Model-Biases_%2B_Matrix_Factorization_on_residuals-0466C8?style=flat)
 ![Dataset](https://img.shields.io/badge/Dataset-MovieLens_10M-ff69b4?style=flat)
 ![R Markdown](https://img.shields.io/badge/Report-R_Markdown_%2F_LaTeX-008080?style=flat&logo=latex&logoColor=white)
-[![R code check](https://github.com/YOUR-USERNAME/movielens-rating-prediction/actions/workflows/check.yml/badge.svg)](https://github.com/YOUR-USERNAME/movielens-rating-prediction/actions/workflows/check.yml)
+[![R code check](https://github.com/jeffersonmonkam/movielens-rating-prediction/actions/workflows/check.yml/badge.svg)](https://github.com/jeffersonmonkam/movielens-rating-prediction/actions/workflows/check.yml)
 ![Final RMSE](https://img.shields.io/badge/Final_RMSE-0.78405-brightgreen?style=flat)
 ![Target](https://img.shields.io/badge/Target-%3C_0.86490-success?style=flat)
 ![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)
@@ -159,7 +159,7 @@ downloads them automatically.
 
 1. **Clone the repository**
    ```bash
-   git clone https://github.com/YOUR-USERNAME/movielens-rating-prediction.git
+   git clone https://github.com/jeffersonmonkam/movielens-rating-prediction.git
    cd movielens-rating-prediction
    ```
 2. **Open the project** by double-clicking `movielens-rating-prediction.Rproj` in RStudio.
@@ -184,6 +184,6 @@ MIT, see [LICENSE](LICENSE). The MovieLens data belong to GroupLens Research (Ha
 
 **Jefferson Monkam Tchayo**
 
-GitHub: [@YOUR-USERNAME](https://github.com/YOUR-USERNAME)
+GitHub: [@jeffersonmonkam](https://github.com/jeffersonmonkam)
 
 Completed as the MovieLens project of the HarvardX Professional Certificate in Data Science (PH125.9x).
