@@ -1,0 +1,277 @@
+---
+title: "Predicting Movie Ratings with Regularized Biases and Matrix Factorization"
+subtitle: "HarvardX PH125.9x Data Science Capstone: MovieLens Project"
+author: "Jefferson Monkam Tchayo"
+date: "`r format(Sys.Date(), '%B %d, %Y')`"
+output:
+  pdf_document:
+    toc: true
+    number_sections: true
+    fig_caption: true
+geometry: margin=1in
+fontsize: 11pt
+header-includes:
+  - \usepackage{booktabs}
+  - \usepackage{float}
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, warning = FALSE, message = FALSE,
+                      fig.align = "center", fig.pos = "H",
+                      fig.width = 6.5, fig.height = 3.4)
+
+for (pkg in c("tidyverse", "scales", "knitr", "kableExtra")) {
+  if (!require(pkg, character.only = TRUE))
+    install.packages(pkg, repos = "http://cran.us.r-project.org")
+}
+library(tidyverse)
+library(scales)
+library(knitr)
+library(kableExtra)
+
+# Results come from movielens.R. If they are missing, the script is run first.
+if (!file.exists("results/report_results.rds")) source("movielens.R")
+res <- readRDS("results/report_results.rds")
+eda <- res$eda
+ov  <- eda$overview
+
+f5 <- function(x) sprintf("%.5f", x)
+best_val <- res$results$RMSE[6]
+```
+
+\newpage
+
+# Introduction
+
+Recommendation systems suggest items a person is likely to enjoy. Netflix, for example, predicts how many stars a user would give a movie and recommends the ones with the highest predicted rating. In 2006 the company offered one million dollars to the team that could improve its algorithm by 10%, which made this problem famous.
+
+This project builds such a system with the **MovieLens 10M** dataset from GroupLens Research. After the split provided by the course, the development set `edx` contains `r comma(ov$ratings)` ratings given by `r comma(ov$users)` users to `r comma(ov$movies)` movies between `r ov$first` and `r ov$last`. Each row holds a `userId`, a `movieId`, a `rating` from 0.5 to 5 stars, a `timestamp`, the movie `title` and its `genres`. A separate set, `final_holdout_test` (`r comma(res$n_holdout)` ratings), is kept aside and used only once, at the very end.
+
+**Goal.** Predict the rating a user gives a movie, with a root mean squared error (RMSE) below **0.86490** on `final_holdout_test`:
+
+$$\text{RMSE} = \sqrt{\frac{1}{N}\sum_{u,i}\left(\hat{y}_{u,i} - y_{u,i}\right)^2}$$
+
+An RMSE of 1 means predictions are off by about one star on average.
+
+**Key steps.**
+
+1. Split `edx` into a training set (90%, `r comma(res$n_train)` ratings) and a validation set (10%, `r comma(res$n_val)` ratings). All choices are made with these two sets.
+2. Explore the data to find what drives ratings: the movie, the user, the genre and the date.
+3. Build six models of increasing complexity, from the overall mean to a **hybrid model**: regularized movie, user, genre and time effects, followed by matrix factorization fitted on what those effects leave unexplained.
+4. Retrain the best model on all of `edx` and score it once on `final_holdout_test`.
+
+The final model reaches an RMSE of **`r f5(res$final_rmse)`** on `final_holdout_test`.
+
+# Methods and Analysis
+
+## Data preparation
+
+The data were downloaded and split with the code provided by the course. `edx` has `r res$eda$missing` missing values, so no cleaning was needed. One feature was added: the **week of the rating**, computed from `timestamp`, to study changes in ratings over time.
+
+`final_holdout_test` was not used for exploration, training, or tuning. To compare models and tune their parameters, `edx` was split again into `train_set` (90%) and `val_set` (10%). Users and movies in `val_set` were kept only if they also appear in `train_set`, the same rule the course uses for the final split. A 90/10 split keeps about 8 million ratings for training, close to the size of the final fit, while the validation set still holds close to a million ratings, enough to measure differences in RMSE in the fourth decimal.
+
+## Data exploration
+
+```{r overview-table}
+tibble(
+  Measure = c("Ratings", "Users", "Movies", "Genre combinations",
+              "Mean rating", "Standard deviation", "Share of user-movie pairs rated"),
+  Value = c(comma(ov$ratings), comma(ov$users), comma(ov$movies), comma(eda$n_genre_combos),
+            sprintf("%.3f", ov$mean), sprintf("%.3f", ov$sd), percent(1 - ov$sparsity, 0.01))
+) %>%
+  kable(format = "latex", booktabs = TRUE, caption = "Overview of the edx set") %>%
+  kable_styling(latex_options = c("striped", "HOLD_position"))
+```
+
+### Ratings
+
+```{r rating-dist, fig.cap="Number of ratings for each star value"}
+whole <- eda$rating_dist %>% filter(rating %% 1 == 0) %>% summarize(s = sum(share)) %>% pull(s)
+eda$rating_dist %>%
+  ggplot(aes(factor(rating), n, fill = rating %% 1 == 0)) +
+  geom_col(show.legend = FALSE) +
+  scale_fill_manual(values = c("TRUE" = "#2c7fb8", "FALSE" = "#a6bddb")) +
+  scale_y_continuous(labels = comma) +
+  labs(x = "Rating (stars)", y = "Number of ratings") +
+  theme_minimal()
+```
+
+Users give whole stars much more often than half stars: whole stars make up `r percent(whole, 0.1)` of ratings. Part of the reason is history: the first half-star rating in `edx` dates from `r eda$first_half_star`, so earlier users could only give whole stars. The most common rating is `r eda$rating_dist$rating[which.max(eda$rating_dist$n)]` stars, and most ratings are 3 or above.
+
+### Movies and users
+
+```{r counts, fig.cap="Number of ratings per movie and per user (log scale)", fig.height=3}
+bind_rows(
+  eda$movie_counts %>% transmute(n, who = "Ratings per movie"),
+  eda$user_counts  %>% transmute(n, who = "Ratings per user")
+) %>%
+  ggplot(aes(n)) +
+  geom_histogram(bins = 30, fill = "#2c7fb8", color = "white") +
+  scale_x_log10(labels = comma) +
+  facet_wrap(~ who, scales = "free_y") +
+  labs(x = "Number of ratings (log scale)", y = "Count") +
+  theme_minimal()
+```
+
+Some movies have tens of thousands of ratings while others have only one. Users vary in the same way. Only `r percent(1 - ov$sparsity, 0.01)` of all possible user-movie pairs are rated, so most of the matrix is empty. An average computed from a handful of ratings is unreliable; this is why the models below use **regularization**, which pulls estimates based on few ratings toward zero.
+
+```{r popularity, fig.cap="Average rating of each movie against its number of ratings"}
+eda$popularity %>%
+  ggplot(aes(n, avg)) +
+  geom_point(alpha = 0.15, size = 0.6, color = "#2c7fb8") +
+  geom_smooth(method = "loess", se = FALSE, color = "#d95f0e") +
+  scale_x_log10(labels = comma) +
+  labs(x = "Number of ratings of the movie (log scale)", y = "Average rating") +
+  theme_minimal()
+```
+
+```{r popularity-numbers}
+pop <- eda$popularity
+few  <- pop %>% filter(n <= 10)
+many <- pop %>% filter(n >= 1000)
+pop_cor <- cor(log10(pop$n), pop$avg)
+```
+
+Movies with at least 1,000 ratings average `r sprintf("%.2f", mean(many$avg))` stars, against `r sprintf("%.2f", mean(few$avg))` for movies with 10 ratings or fewer. The averages of these rarely rated movies are also much more spread out (standard deviation `r sprintf("%.2f", sd(few$avg))` against `r sprintf("%.2f", sd(many$avg))`), and the correlation between the log number of ratings and the average rating is `r sprintf("%.2f", pop_cor)`. The movie effect is therefore strong, and averages built on few ratings are unreliable and need to be shrunk.
+
+### Genres
+
+```{r genres, fig.cap="Average rating by genre (bars show two standard errors)", fig.height=3.8}
+eda$genres %>%
+  ggplot(aes(reorder(genre, avg), avg)) +
+  geom_point(color = "#2c7fb8") +
+  geom_errorbar(aes(ymin = avg - 2 * se, ymax = avg + 2 * se), width = 0.3, color = "#2c7fb8") +
+  geom_hline(yintercept = ov$mean, linetype = "dashed", color = "grey50") +
+  coord_flip() +
+  labs(x = NULL, y = "Average rating (dashed line: overall mean)") +
+  theme_minimal()
+```
+
+A movie can belong to several genres; `edx` has `r eda$n_genre_combos` different combinations. Taken one at a time, genres differ clearly: `r eda$genres$genre[1]` movies average `r sprintf("%.2f", eda$genres$avg[1])` stars, while `r tail(eda$genres$genre, 1)` movies average `r sprintf("%.2f", tail(eda$genres$avg, 1))`. For most genres the error bars are very short because each genre has many ratings, so these differences are not due to chance. The models use the full genre combination as a group, which also captures how genres mix.
+
+### Time
+
+```{r weekly, fig.cap="Average rating by week of rating, with a smooth trend"}
+eda$weekly %>%
+  filter(n >= 100) %>%
+  ggplot(aes(date, avg)) +
+  geom_point(alpha = 0.4, size = 0.8, color = "#2c7fb8") +
+  geom_smooth(method = "loess", span = 0.3, se = FALSE, color = "#d95f0e") +
+  labs(x = "Week of rating", y = "Average rating") +
+  theme_minimal()
+```
+
+```{r yearly-numbers}
+yearly <- eda$weekly %>%
+  mutate(year = as.integer(format(date, "%Y"))) %>%
+  group_by(year) %>%
+  summarize(avg = sum(avg * n) / sum(n), n = sum(n), .groups = "drop") %>%
+  filter(n >= 1000)
+y_hi <- yearly %>% slice_max(avg, n = 1)
+y_lo <- yearly %>% slice_min(avg, n = 1)
+```
+
+The average rating changes over time. By calendar year it ranges from `r sprintf("%.2f", y_lo$avg)` stars in `r y_lo$year` to `r sprintf("%.2f", y_hi$avg)` in `r y_hi$year` (years with at least 1,000 ratings). This spread of `r sprintf("%.2f", y_hi$avg - y_lo$avg)` stars is small compared with the movie and user effects, but it is systematic, so the models include a smoothed weekly effect.
+
+## Modeling approach
+
+The models build on each other. Each one adds an effect that the exploration suggested.
+
+**Model 1, global mean.** Every rating is predicted by the mean rating $\mu$ of the training set.
+
+**Model 2, movie effect.** $\hat{y}_{u,i} = \mu + b_i$, where $b_i$ is how much movie $i$ is rated above or below the mean.
+
+**Model 3, movie and user effects.** $\hat{y}_{u,i} = \mu + b_i + b_u$, where $b_u$ captures that some users rate generously and others harshly.
+
+**Model 4, regularized movie and user effects.** Effects estimated from few ratings are shrunk toward zero with a penalty $\lambda$:
+
+$$\hat{b}_i = \frac{1}{n_i + \lambda}\sum_{u}\left(y_{u,i} - \mu\right), \qquad \hat{b}_u = \frac{1}{n_u + \lambda}\sum_{i}\left(y_{u,i} - \mu - \hat{b}_i\right)$$
+
+When a movie has many ratings ($n_i$ large), $\lambda$ barely matters; when it has few, the estimate moves toward zero. $\lambda$ is chosen on `val_set`.
+
+**Model 5, adding genre and time effects.** A regularized genre-combination effect $b_g$ and a time effect $b_t$ are added:
+
+$$\hat{y}_{u,i} = \mu + \hat{b}_i + \hat{b}_u + \hat{b}_g + \hat{b}_t(\text{week})$$
+
+$b_t$ is obtained by averaging the leftover errors for each week and smoothing them with a weighted LOESS curve, because single weeks are noisy. Predictions are kept between 0.5 and 5 stars.
+
+**Model 6, hybrid model.** Model 5 treats all users the same way for a given movie: it cannot know that one user loves science fiction while another dislikes it. **Matrix factorization** learns such tastes. It gives each user $u$ and movie $i$ a short vector of hidden factors, $p_u$ and $q_i$, and models a rating as their product. Here, matrix factorization is not fitted to the raw ratings but to the **residuals** of Model 5, $r_{u,i} = y_{u,i} - \hat{y}^{(5)}_{u,i}$:
+
+$$\hat{y}_{u,i} = \hat{y}^{(5)}_{u,i} + p_u^\top q_i, \qquad \min_{P,Q} \sum_{(u,i)} \left(r_{u,i} - p_u^\top q_i\right)^2 + \lambda_P \lVert p_u\rVert^2 + \lambda_Q \lVert q_i\rVert^2$$
+
+This way, the bias model explains the general effects and matrix factorization only learns the interactions between users and movies. The factors are fitted with the `recosystem` package, which uses parallel stochastic gradient descent. The number of factors, learning rate and penalties were tuned with 3-fold cross-validation on `train_set`. Tuning used 10 passes of gradient descent per fit to keep the search affordable; the selected model was then trained with 30 passes, because more passes let the factors converge further once the settings are fixed.
+
+# Results
+
+## Comparison on the validation set
+
+```{r lambda-plot, fig.cap="Validation RMSE for each value of lambda", fig.height=2.8}
+res$lambda_tuning %>%
+  pivot_longer(-lambda, names_to = "Model", values_to = "RMSE") %>%
+  ggplot(aes(lambda, RMSE, color = Model)) +
+  geom_line() + geom_point() +
+  scale_color_manual(values = c("Model 4" = "#2c7fb8", "Model 5" = "#d95f0e")) +
+  labs(x = expression(lambda), y = "Validation RMSE") +
+  theme_minimal()
+```
+
+The best penalty is $\lambda =$ `r res$lambda_m4` for Model 4 and $\lambda =$ `r res$lambda_m5` for Model 5. For matrix factorization, cross-validation selected `r res$best_opts$dim` factors, a learning rate of `r res$best_opts$lrate`, and penalties of `r res$best_opts$costp_l2` (users) and `r res$best_opts$costq_l2` (movies).
+
+```{r results-table}
+res$results %>%
+  mutate(`Change` = c(NA, diff(RMSE)),
+         RMSE = f5(RMSE),
+         Change = if_else(is.na(Change), "", sprintf("%+.5f", Change))) %>%
+  kable(format = "latex", booktabs = TRUE, caption = "RMSE of each model on val\\_set") %>%
+  kable_styling(latex_options = c("striped", "HOLD_position"))
+```
+
+Table 2 shows that:
+
+* The movie effect gives the largest gain: the RMSE drops from `r f5(res$results$RMSE[1])` to `r f5(res$results$RMSE[2])`. Adding the user effect brings it to `r f5(res$results$RMSE[3])`.
+* Regularization and the genre and time effects each give small improvements, reaching `r f5(res$results$RMSE[5])`.
+* The hybrid model lowers the RMSE by another `r sprintf("%.5f", res$results$RMSE[5] - best_val)`, down to `r f5(best_val)`, a gain of the same size as the one from adding the user effect. This shows that the tastes of individual users toward individual movies, which the bias models ignore, carry a lot of information.
+
+The hybrid model (Model 6) was therefore selected as the final model.
+
+## Final result on the hold-out set
+
+The final model was retrained on all of `edx` with the parameters chosen above, then used once to predict `final_holdout_test`.
+
+```{r final-table}
+res$final_diag %>%
+  mutate(Value = c(f5(Value[1]), f5(Value[2]), percent(Value[3], 0.1), percent(Value[4], 0.1))) %>%
+  kable(format = "latex", booktabs = TRUE, caption = "Performance of the final model on final\\_holdout\\_test") %>%
+  kable_styling(latex_options = c("striped", "HOLD_position"))
+```
+
+The final RMSE is **`r f5(res$final_rmse)`**, `r if (res$final_rmse < 0.86490) "below" else "above"` the target of 0.86490 by `r sprintf("%.5f", abs(0.86490 - res$final_rmse))`. It is close to the validation result (`r f5(best_val)`), which shows that the model was not overfitted to `val_set`. On average a prediction is `r sprintf("%.2f", res$final_diag$Value[2])` stars away from the true rating, and `r percent(res$final_diag$Value[4], 1)` of predictions are within one star.
+
+# Conclusion
+
+## Summary
+
+This project predicted movie ratings in the MovieLens 10M dataset. The exploration showed that ratings depend mostly on the movie and the user, and less on the genre and the date. A sequence of models built on these findings reduced the validation RMSE from `r f5(res$results$RMSE[1])` to `r f5(best_val)`. The final hybrid model, regularized effects followed by matrix factorization on their residuals, reached an RMSE of `r f5(res$final_rmse)` on `final_holdout_test`, without using that set for any decision.
+
+## Limitations
+
+* **New users and new movies.** The model needs past ratings. It cannot make personal predictions for a user or a movie that does not appear in `edx` (the "cold start" problem).
+* **Fixed tastes.** The time effect is the same for everyone. In reality each user's taste changes over the years, and this is not modeled.
+* **Tuning range.** Cross-validation chose `r res$best_opts$dim` factors, the largest number tried, and the smallest user penalty tried (`r res$best_opts$costp_l2`). A wider search could lower the RMSE a little further.
+* **Computation.** Matrix factorization on 9 million ratings takes several minutes and a lot of memory, and results vary slightly from run to run because training runs on several threads.
+
+## Future work
+
+* Give each user a time trend in the spirit of timeSVD++, the method that helped win the Netflix Prize.
+* Use what users rate, not only how they rate (implicit feedback, as in SVD++).
+* Average the predictions of several models, for example the hybrid model and a gradient boosting model on movie and user features.
+
+# References
+
+* Irizarry, R. A. (2019). *Introduction to Data Science: Data Analysis and Prediction Algorithms with R.* CRC Press. https://rafalab.dfci.harvard.edu/dsbook/
+* Harper, F. M., & Konstan, J. A. (2015). The MovieLens Datasets: History and Context. *ACM Transactions on Interactive Intelligent Systems*, 5(4).
+* Koren, Y., Bell, R., & Volinsky, C. (2009). Matrix Factorization Techniques for Recommender Systems. *Computer*, 42(8), 30-37.
+* Chin, W.-S., Zhuang, Y., Juan, Y.-C., & Lin, C.-J. (2015). A Fast Parallel Stochastic Gradient Method for Matrix Factorization in Shared Memory Systems. *ACM TIST*, 6(1). (LIBMF, used by `recosystem`)
+* Qiu, Y. (2023). *recosystem: Recommender System Using Parallel Matrix Factorization.* R package. https://CRAN.R-project.org/package=recosystem
+
+Computed with `r res$r_version` on `r res$run_date`.
